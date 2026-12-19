@@ -82,7 +82,7 @@ test('editing needs a login', async () => {
 test('after 15 minutes the message can no longer be edited', async () => {
 	const msg = await sendAsAnn('too old');
 	const sixteenMinutesAgo = new Date(Date.now() - 16 * 60 * 1000);
-	await Message.updateOne({ _id: msg._id }, { $set: { createdAt: sixteenMinutesAgo } }, { timestamps: false });
+	await Message.updateOne({ _id: msg._id }, { $set: { createdAt: sixteenMinutesAgo } }, { timestamps: false, overwriteImmutable: true });
 	const res = await edit(ann.token, msg._id, 'too late');
 	assert.equal(res.status, 403);
 	assert.match(res.body.message, /15 minutes/);
@@ -90,7 +90,7 @@ test('after 15 minutes the message can no longer be edited', async () => {
 
 	// still inside the window at 14 minutes
 	const fresh = await sendAsAnn('just in time');
-	await Message.updateOne({ _id: fresh._id }, { $set: { createdAt: new Date(Date.now() - 14 * 60 * 1000) } }, { timestamps: false });
+	await Message.updateOne({ _id: fresh._id }, { $set: { createdAt: new Date(Date.now() - 14 * 60 * 1000) } }, { timestamps: false, overwriteImmutable: true });
 	assert.equal((await edit(ann.token, fresh._id, 'just in time!')).status, 200);
 });
 
