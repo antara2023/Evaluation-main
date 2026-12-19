@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, ChevronDown, Clock, LoaderCircle, Pencil } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -7,18 +7,21 @@ import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
 import { Skeleton } from '~/components/ui/skeleton';
+import { AutoGrowTextarea } from '~/components/auto-grow-textarea';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
 import LinkifiedText from '~/components/LinkifiedText';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
 import { useConversation } from '~/hooks/useConversation';
-import { fileUrl } from '~/lib/api';
+import { errorMessage, fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { fileFormat } from '~/utils/files';
 import { formatClock } from '~/utils/format';
+import { canEditMessage } from '~/utils/messages';
 
 const MAX_STAGED = 5;
+const MAX_MESSAGE_LENGTH = 4000;
 const personPic = '/assets/person.jpg';
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
@@ -26,7 +29,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, editMessage, notifyTyping } = useConversation(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -44,6 +47,33 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 		const last = messages[messages.length - 1];
 		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
+
+	// ---- Editing my own messages ----
+	// `now` moves on every 30 s so the "Edit" action disappears once the 15 minutes are over
+	const [now, setNow] = useState(() => Date.now());
+	useEffect(() => {
+		const timer = setInterval(() => setNow(Date.now()), 30_000);
+		return () => clearInterval(timer);
+	}, []);
+	const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+	const [savingEdit, setSavingEdit] = useState(false);
+
+	const saveEdit = async () => {
+		if (!editing || savingEdit) return;
+		const text = editing.text.trim();
+		const original = messages.find((m) => m._id === editing.id);
+		if (!original || text === original.content) return setEditing(null); // nothing changed: leave it as it was
+		if (!text) return toast.info('A message cannot be empty.');
+		setSavingEdit(true);
+		try {
+			await editMessage(editing.id, text);
+			setEditing(null);
+		} catch (err) {
+			toast.error(errorMessage(err, 'Could not edit the message'));
+		} finally {
+			setSavingEdit(false);
+		}
+	};
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -281,10 +311,11 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const isEditing = editing?.id === msg._id;
 							return (
 								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
 									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+										className={`group relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
 											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
 										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
 									>
@@ -306,9 +337,55 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
 											</div>
 										))}
-										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										{isUserMessage && !isEditing && canEditMessage(msg, user?._id, now) && (
+											<DropdownMenu>
+												<DropdownMenuTrigger asChild>
+													{/* Shown on hover on a computer, always on a touch screen, and when reached with the keyboard */}
+													<button
+														type='button'
+														aria-label='Message actions'
+														className='absolute right-1 top-1 z-10 rounded-full bg-[#FFE1FE] p-0.5 text-black/50 opacity-0 transition-opacity hover:text-black focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100'
+													>
+														<ChevronDown className='h-4 w-4' />
+													</button>
+												</DropdownMenuTrigger>
+												<DropdownMenuContent align='end' className='w-36 rounded-xl border-gray-200 p-1.5 shadow-lg'>
+													<DropdownMenuItem onSelect={() => setEditing({ id: msg._id, text: msg.content })} className='cursor-pointer gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium text-gray-700 focus:bg-purple-50 focus:text-purple-800'>
+														<Pencil size={16} className='text-purple-600' />
+														Edit
+													</DropdownMenuItem>
+												</DropdownMenuContent>
+											</DropdownMenu>
+										)}
+										{isEditing ? (
+											<div className='min-w-[min(18rem,65vw)]'>
+												<AutoGrowTextarea
+													autoFocus
+													aria-label='Edit message'
+													rows={1}
+													maxLength={MAX_MESSAGE_LENGTH}
+													value={editing.text}
+													disabled={savingEdit}
+													onChange={(e) => setEditing({ id: msg._id, text: e.target.value })}
+													onSend={saveEdit}
+													onKeyDown={(e) => e.key === 'Escape' && setEditing(null)}
+													className='max-h-40 w-full resize-none rounded-lg border border-purple-200 bg-white px-2 py-1.5 text-sm text-gray-900 outline-none focus:border-purple-400 sm:text-base'
+												/>
+												<div className='mt-2 flex justify-end gap-2'>
+													<Button type='button' variant='ghost' size='sm' disabled={savingEdit} onClick={() => setEditing(null)}>
+														Cancel
+													</Button>
+													<Button type='button' size='sm' disabled={savingEdit || !editing.text.trim()} onClick={saveEdit}>
+														{savingEdit ? 'Saving…' : 'Save'}
+													</Button>
+												</div>
+											</div>
+										) : (
+											// A very long word (or link) breaks inside the bubble instead of running out of it
+											msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />
+										)}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{msg.editedAt && <span className='italic'>edited</span>}
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
