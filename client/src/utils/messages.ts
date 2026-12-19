@@ -25,6 +25,20 @@ export const mergeMessages = (current: Message[], incoming: Message[]) => {
 	return [...byId.values()].sort((a, b) => timeOf(a) - timeOf(b));
 };
 
+/** The sender may edit for this long after sending. The server enforces it; this number only hides the "Edit" action in time. */
+export const EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+/** Can I still edit this message? Only my own, saved (not "sending" / "failed"), with text, inside the window. */
+export const canEditMessage = (m: Message, myId: string | undefined, now: number) =>
+	m.sender === myId && !!m.content && m.status !== 'sending' && m.status !== 'failed' && now - timeOf(m) <= EDIT_WINDOW_MS;
+
+/**
+ * Applies an edit to a message that is already in the list. A message that is not loaded is left alone: adding it here
+ * would put an old message at the end of the loaded page.
+ */
+export const applyEdit = (list: Message[], edited: Pick<Message, '_id' | 'content' | 'editedAt'>) =>
+	list.map((m) => (m._id === edited._id ? { ...m, content: edited.content, editedAt: edited.editedAt } : m));
+
 /** A MongoDB-style id made in the browser, so a message has its final id before the server has seen it (see README: "message ids") */
 export const makeMessageId = () => {
 	const timestamp = Math.floor(Date.now() / 1000).toString(16).padStart(8, '0');

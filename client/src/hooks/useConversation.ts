@@ -3,7 +3,7 @@ import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
 import type { Message, MessageStatus } from '~/types';
-import { makeMessageId, mergeMessages } from '~/utils/messages';
+import { applyEdit, makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -94,6 +94,12 @@ export const useConversation = (chatId: string) => {
 		setPartnerTyping(false);
 	});
 
+	// The sender changed the text of a message (sent to both people, and to the sender's other apps)
+	useSocketEvent<Message>('messageEdited', (msg) => {
+		if (msg.chat !== chatId) return;
+		setMessages((prev) => applyEdit(prev, msg));
+	});
+
 	useSocketEvent<{ chatId: string; messageIds: string[]; status: MessageStatus }>('messages_status', (e) => {
 		if (e.chatId !== chatId) return;
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
@@ -174,6 +180,12 @@ export const useConversation = (chatId: string) => {
 		[setStatus, emitText]
 	);
 
+	/** Changes the text of one of my messages. Not optimistic: the server may refuse (too old, empty), so the bubble changes when it agrees. Throws on refusal. */
+	const editMessage = useCallback(async (id: string, text: string) => {
+		const { data } = await api.patch(`/messages/${id}`, { content: text });
+		setMessages((prev) => applyEdit(prev, data.message));
+	}, []);
+
 	// "typing…" for the partner: sent at most every 2.5 s while I type, and "stopTyping" 2 s after the last key
 	const lastTypingSent = useRef(0);
 	const stopTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -191,5 +203,5 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, editMessage, notifyTyping };
 };
